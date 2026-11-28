@@ -26,9 +26,10 @@ A budget file is just UTF-8 text. Each line is a dated record or a file-level de
 !options version=1.0
 !options currency=USD
 
-2026-09-01 allocate 500 groceries
-2026-09-03 spend 42.18 groceries account=mastercard merchant="Target"
-2026-09-08 move 50 groceries dining
+2026-09-01 envelope groceries budget=500
+2026-09-01 allocate groceries 500
+2026-09-03 spend groceries 42.18 account=mastercard merchant="Target"
+2026-09-08 move groceries dining 50
 ```
 
 This is intentionally compact and easy to edit by hand. You can sort records chronologically, add notes, and keep the file in version control.
@@ -38,17 +39,16 @@ This is intentionally compact and easy to edit by hand. You can sort records chr
 ### Envelopes
 An envelope is a category or bucket of money. For example: groceries, rent, emergency fund, or travel.
 
-### Events
-The file stores dated events such as:
+### Records
+Each line is a dated record, and the file keeps them all:
 
-- allocate — add money to an envelope
-- spend — remove money from an envelope
-- move — move funds from one envelope to another
-- deallocate — take money out of the model
-- note — add explanatory context
-- meta — attach metadata for tools and extensions
+- `envelope` and `meta` describe an entity and its properties from a date onward
+- `allocate`, `spend`, `move`, `deallocate` and `close` are events that change state
+- `balance` asserts a derived balance without changing anything
+- `note` records free-form prose
 
-These events are historical records. They describe what happened, and tools can derive the current balances from the full set of records.
+Records are historical: they describe what happened, and tools derive the current
+balances from the whole set.
 
 ### Human-first design
 The format is built to be:
@@ -78,7 +78,11 @@ This repository currently contains the specification for the format, not a full 
 ## Learn more
 
 - See SPEC.md for the full format specification.
-- This project is a format specification for budgeting workflows, not a general accounting system.
+- extension-periods.md drafts envelope periods, payment-account cycles and display hints.
+- extension-envelope-rename.md drafts renaming an envelope without splitting its history.
+- A working client lives at [budget.txt-web](https://github.com/dthigpen/budget.txt-web).
+
+This project is a format specification for budgeting workflows, not a general accounting system.
 
 ## Example
 
@@ -89,10 +93,10 @@ This repository currently contains the specification for the format, not a full 
 2026-01-01 envelope groceries budget=500
 2026-01-01 envelope dining budget=200
 
-2026-09-01 allocate 500 groceries
-2026-09-03 spend 42.18 groceries account=mastercard merchant="Target"
-2026-09-08 move 50 groceries dining
-2026-09-10 note groceries "Stocked up for the month"
+2026-09-01 allocate groceries 500
+2026-09-03 spend groceries 42.18 account=mastercard merchant="Target"
+2026-09-08 move groceries dining 50
+2026-09-10 note Stocked up for the month
 ```
 
 This gives you a transparent, editable record of how money is assigned and what happens to it over time.
