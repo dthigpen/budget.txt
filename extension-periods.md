@@ -343,9 +343,9 @@ the question:
    an event. Writing future closes turns the file into a plan and makes it wrong
    the moment it is written.
 2. **Closing requires a zero balance.** Every period boundary would need the
-   envelope emptied (spent or deallocated), which destroys exactly the carry-over
-   that makes sinking funds and leftover money work. A monthly envelope would sit
-   in a validation error permanently.
+   envelope emptied (spent or unassigned), which destroys exactly the carry-over
+   that makes funds and leftover money work. A monthly envelope would sit in a
+   validation error permanently.
 3. **Properties do not inherit across a close boundary.** Each period would have
    to restate `budget=` and `note=`, discarding the "change one number, keep the
    rest" property.

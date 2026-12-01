@@ -2,7 +2,7 @@
 
 budget.txt is a plain-text, human-readable format for tracking a household budget using envelopes.
 
-Instead of storing your budget in a proprietary app or a complicated accounting database, you keep a simple text file that records what happens over time: money allocated to categories, spending from those categories, transfers between buckets, and notes about the decisions behind them.
+Instead of storing your budget in a proprietary app or a complicated accounting database, you keep a simple text file that records what happens over time: money brought into the budget, money assigned to categories, spending from those categories, transfers between buckets, and notes about the decisions behind them.
 
 This makes the budget easy to review in a terminal, edit in any text editor, version with Git, and build tooling around without locking you into a single vendor or application.
 
@@ -10,7 +10,7 @@ This makes the budget easy to review in a terminal, edit in any text editor, ver
 
 Many budget tools focus on balances, transactions, and account reconciliation. budget.txt takes a different approach:
 
-- It models money as assigned to categories, called envelopes.
+- It models money as brought into the budget and then assigned to categories, called envelopes.
 - It records the history of events, not just the current totals.
 - It remains readable by humans without special software.
 - It is intentionally simple and extensible.
@@ -27,7 +27,8 @@ A budget file is just UTF-8 text. Each line is a dated record or a file-level de
 !options currency=USD
 
 2026-09-01 envelope groceries budget=500
-2026-09-01 allocate groceries 500
+2026-09-01 allocate 2500.00
+2026-09-01 assign groceries 500
 2026-09-03 spend groceries 42.18 account=mastercard merchant="Target"
 2026-09-08 move groceries dining 50
 ```
@@ -39,11 +40,19 @@ This is intentionally compact and easy to edit by hand. You can sort records chr
 ### Envelopes
 An envelope is a category or bucket of money. For example: groceries, rent, emergency fund, or travel.
 
+### The unallocated pool
+Money enters the budget with `allocate`, which increases an **unallocated pool**.
+Money reaches an envelope with `assign`, which moves it out of the pool. It can be
+returned to the pool with `unassign`, and taken out of the budget again with
+`deallocate`. The pool must not go negative when money is assigned out of it, and
+it does not have to be zero: money may sit unassigned until you decide what it is
+for.
+
 ### Records
 Each line is a dated record, and the file keeps them all:
 
 - `envelope` and `meta` describe an entity and its properties from a date onward
-- `allocate`, `spend`, `move`, `deallocate` and `close` are events that change state
+- `allocate`, `assign`, `spend`, `move`, `unassign`, `deallocate` and `close` are events that change state
 - `balance` asserts a derived balance without changing anything
 - `note` records free-form prose
 
@@ -93,7 +102,9 @@ This project is a format specification for budgeting workflows, not a general ac
 2026-01-01 envelope groceries budget=500
 2026-01-01 envelope dining budget=200
 
-2026-09-01 allocate groceries 500
+2026-09-01 allocate 2500.00
+2026-09-01 assign groceries 500
+2026-09-01 assign dining 200
 2026-09-03 spend groceries 42.18 account=mastercard merchant="Target"
 2026-09-08 move groceries dining 50
 2026-09-10 note Stocked up for the month

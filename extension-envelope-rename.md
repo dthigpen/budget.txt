@@ -102,12 +102,13 @@ sentence: `envelope food formerly=groceries`.
 
 ```text
 2026-01-01 envelope groceries budget=650.00
-2026-02-01 allocate groceries 650.00
+2026-02-01 allocate 2000.00
+2026-02-01 assign groceries 650.00
 2026-02-14 spend groceries 84.20 account=visa
 
 2026-03-01 envelope food formerly=groceries budget=700.00
 
-2026-03-02 allocate food 700.00
+2026-03-02 assign food 700.00
 2026-03-20 spend food 91.10 account=visa
 
 2026-06-01 envelope provisions formerly=food
@@ -115,7 +116,7 @@ sentence: `envelope food formerly=groceries`.
 ```
 
 One envelope. Its current name is `provisions`; its balance is the sum of every
-allocation and spend above; its definition history reads *groceries → food →
+assignment and spend above; its definition history reads *groceries → food →
 provisions*; a monthly report for February shows `groceries` (the name it had
 then), and one for June shows `provisions`. `envelope food budget=900.00` on
 2026-04-01 would have been a normal redefinition; `spend groceries 10.00` on

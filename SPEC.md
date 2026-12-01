@@ -23,7 +23,9 @@ The format is designed around several principles:
 - The core syntax should be stable while allowing additional keyword vocabulary to be added by extensions.
 - Tools should preserve information they do not understand when rewriting a file.
 
-The format is a budgeting model, not a general-purpose accounting system. In particular, the core model represents money assigned to envelopes rather than physical bank or credit-account balances.
+The format is a budgeting model, not a general-purpose accounting system. In particular, the core model represents money the user has brought into the budget and then assigned to envelopes, rather than physical bank or credit-account balances.
+
+Money enters the budget through `allocate`, which increases an **unallocated pool**. Money reaches an envelope through `assign`, which moves it from that pool. Money can be returned to the pool with `unassign`, and taken out of the budget again with `deallocate`.
 
 This specification defines both the common language and the core verb semantics. Implementations may provide additional user interfaces, reports, and extensions without changing the meaning of the core format.
 
@@ -40,13 +42,13 @@ For example:
 ```text
 !options version=1.0
 !options currency=USD
-!meta accounts.mastercard.icon="credit-card"
+!meta ui.theme="dark"
 
 2026-01-01 envelope groceries budget=500
-2026-01-01 meta accounts.mastercard.cycle "19..20"
-2026-01-01 meta accounts.mastercard.due 28
+2026-01-01 meta envelopes.groceries.icon "cart"
 
-2026-09-01 allocate groceries 500
+2026-09-01 allocate 2500.00
+2026-09-01 assign groceries 500.00
 2026-09-03 spend groceries 42.18 account=mastercard merchant="Target"
 ```
 
@@ -112,7 +114,8 @@ The following is valid:
 
 ```text
 2026-09-08 spend groceries 30 account=visa
-2026-09-01 allocate groceries 500
+2026-09-01 allocate 500.00
+2026-09-01 assign groceries 500.00
 2026-09-03 spend groceries 20 account=visa
 ```
 
@@ -120,19 +123,56 @@ Programs must not assume that physical file order represents chronology.
 
 A program may provide a sorting operation that rearranges dated records according to their dates. Sorting must not otherwise change their meaning.
 
+### Same-Date Records
+
+Records dated the same date are not ordered relative to one another. They are applied as a set: every record on a date contributes to the state at the end of that date, and the physical order of the lines within that date never changes the result.
+
+The sufficiency rules below follow the same principle. Within a date, the money flowing **into** a balance is applied before that date's outflows are checked:
+
+- for the unallocated pool, `allocate` and `unassign` are inflows; `assign` and `deallocate` are outflows;
+- for an envelope, `assign` and incoming `move`s are inflows; outgoing `move`s and `unassign` are outflows.
+
+So the total leaving a balance on a date must not exceed what it held at the start of that date plus what that date puts into it. Spending is neither an inflow nor an outflow for this purpose: it is not counted, because spending is allowed to overdraw an envelope and its order relative to a same-date move is not defined.
+
+These are valid in any line order:
+
+```text
+2026-11-01 allocate 2500.00
+2026-11-01 assign housing 1400.00
+2026-11-01 assign groceries 400.00
+```
+
+```text
+2026-11-01 allocate 100.00
+2026-11-01 assign a 100.00
+2026-11-01 move a b 100.00
+```
+
+and this is invalid on that date, in any line order, because the day's assignments exceed the day's allocation:
+
+```text
+2026-11-01 allocate 100.00
+2026-11-01 assign a 60.00
+2026-11-01 assign b 60.00
+```
+
+A tool may report the offending date and the amount short, but must not silently reorder, partially apply, or auto-fund the records to make them valid.
+
 ## Verbs
 
 The second token on a dated record is a verb.
 
 The core format defines:
 
-- `allocate` — add money to an envelope from outside the budgeting model.
+- `allocate` — bring money into the budgeting model, increasing the unallocated pool.
+- `assign` — give money in the pool a purpose, moving it to an envelope.
 - `spend` — remove money from an envelope as spending.
-- `move` — transfer available money between envelopes.
-- `deallocate` — remove money from an envelope and return it outside the budgeting model. It is the mirror of `allocate`: it decreases an envelope's allocation and removes that money from the budgeting model.
+- `move` — transfer assigned money between envelopes.
+- `unassign` — return assigned money from an envelope to the unallocated pool.
+- `deallocate` — take money out of the budgeting model, decreasing the unallocated pool. It is the mirror of `allocate`.
 - `envelope` — define an envelope and its properties.
 - `close` — end the current lifetime of an envelope.
-- `balance` — assert an envelope's available balance.
+- `balance` — assert a derived balance: an envelope's, or the unallocated pool's.
 - `note` — record human-readable information.
 - `meta` — store extension metadata with historical context.
 
@@ -140,18 +180,52 @@ The core format also defines the file-level `!options` and `!meta` declarations.
 
 Each verb explicitly defines its required and optional arguments and semantic behavior. Unknown verbs are unsupported, not invalid: a reader must preserve them and must not assume they are malformed.
 
-Money verbs are subject-first. The envelope or envelopes being acted upon precede the amount: `allocate ENVELOPE AMOUNT`, `spend ENVELOPE AMOUNT`, `deallocate ENVELOPE AMOUNT`, `move FROM_ENVELOPE TO_ENVELOPE AMOUNT`, and `balance ENVELOPE AMOUNT`.
+Money verbs that name an envelope are subject-first, with the amount last: `assign ENVELOPE AMOUNT`, `spend ENVELOPE AMOUNT`, `move FROM_ENVELOPE TO_ENVELOPE AMOUNT`, `unassign ENVELOPE AMOUNT`, and `balance ENVELOPE AMOUNT`. The two verbs at the budget's boundary take only an amount, because no envelope is involved: `allocate AMOUNT` and `deallocate AMOUNT`.
 
 Entity references must resolve to an applicable definition. Events never implicitly create entities.
 
 ### `allocate`
 
-Adds money to an envelope's available balance.
+Brings money into the budgeting model, increasing the unallocated pool.
 
 Syntax:
 
 ```text
-DATE allocate ENVELOPE AMOUNT [KEYWORD_ARGUMENT...]
+DATE allocate AMOUNT [KEYWORD_ARGUMENT...]
+```
+
+Required positional arguments:
+
+1. `AMOUNT` — a non-negative monetary amount.
+
+Optional keyword arguments:
+
+- `note=TEXT` — a human-readable annotation.
+
+Example:
+
+```text
+2026-09-01 allocate 2500.00 note="Paycheck"
+```
+
+`allocate` is additive: it increases the unallocated pool by `AMOUNT`. It gives that money no purpose; `assign` is what puts it in an envelope.
+
+Allocation is not income. The file does not record where the money came from — a paycheck, existing savings, cash, a gift, or any other real-world source the user chooses to bring within the budget's scope. Source and account tracking are outside the core model, and the program cannot verify that the money exists outside the budget. Allocation records the user's decision to include it.
+
+Money brought in this way stays in the budget until it is `deallocate`d, whether it is assigned to an envelope or not.
+
+An amount of zero is valid and has no effect.
+
+Negative amounts are invalid; `allocate` never takes money out of the budget. Use `deallocate` for that.
+
+### `assign`
+
+Gives money in the unallocated pool a purpose, moving it to an envelope.
+
+Syntax:
+
+```text
+DATE assign ENVELOPE AMOUNT [KEYWORD_ARGUMENT...]
 ```
 
 Required positional arguments:
@@ -166,18 +240,18 @@ Optional keyword arguments:
 Example:
 
 ```text
-2026-09-01 allocate groceries 500 note="September allocation"
+2026-09-01 assign groceries 500.00
 ```
 
-`allocate` is additive. It increases the envelope's available balance by `AMOUNT`; it does not set, replace, or otherwise modify the envelope's budget target.
+`assign` decreases the unallocated pool by `AMOUNT` and increases the envelope's available balance by the same amount. It does not change the envelope's budget.
 
-An `allocate` event may be used when money enters the budgeting model from outside the model, including money being added back after a refund.
+The pool must hold at least `AMOUNT` on the date of the assignment. An assignment that would take the pool below zero is a semantic error; it must not be accepted, warned past, or made to depend on money allocated later in the file. See [The Unallocated Pool](#the-unallocated-pool) and [Same-Date Records](#same-date-records).
 
-An envelope must already be defined and active when referenced. An `allocate` event never creates an envelope.
+An envelope must already be defined and active when referenced. An `assign` event never creates an envelope.
 
 An amount of zero is valid and has no effect.
 
-Negative amounts are invalid; `allocate` is never used to remove money from an envelope.
+Negative amounts are invalid; `assign` never takes money out of an envelope. Use `unassign` for that.
 
 ### `spend`
 
@@ -212,7 +286,7 @@ The `account` keyword is optional because the core budget model does not require
 
 If `account` is supplied, it is a free-form string identifying the payment source used for the spending. This may represent credit cards, checking accounts, cash, or other payment sources.
 
-`spend` decreases the envelope's available balance by the specified amount. It does not change the envelope's budget target.
+`spend` decreases the envelope's available balance by the specified amount. It does not change the envelope's budget.
 
 A spend may result in a negative envelope balance. This is a valid state and is not a validation error.
 
@@ -220,9 +294,11 @@ A spend event does not directly modify an account balance or record payment of a
 
 An envelope must already be defined and active when referenced. A `spend` event never creates an envelope.
 
+`spend` does not affect the unallocated pool.
+
 An amount of zero is valid and has no effect.
 
-Negative amounts are invalid; `spend` is never used to add money to an envelope.
+Negative amounts are invalid; `spend` is never used to add money to an envelope. A refund or reimbursement is money re-entering the budget, and is recorded with `allocate` and `assign` (see [Refunds](#refunds)), never with a negative `spend`.
 
 Split purchases are represented by multiple `spend` events.
 
@@ -254,9 +330,9 @@ Example:
 
 `move` decreases the source envelope's available balance and increases the destination envelope's available balance by the same amount.
 
-A `move` does not change either envelope's budget target.
+A `move` does not change either envelope's budget, and it never involves the unallocated pool.
 
-The source envelope does not need to have sufficient available money. A move may therefore result in a negative source balance.
+The source envelope must hold at least `AMOUNT` on the date of the move, counting that date's assignments and incoming moves (see [Same-Date Records](#same-date-records)). A move never takes the source envelope below zero, and it must not be used to carry a deficit from one envelope to another. An overspent envelope is covered by assigning money to it, either from the pool or by a move out of an envelope that holds the funds.
 
 Both envelopes must already be defined and active when referenced. A `move` event never creates an envelope.
 
@@ -268,12 +344,44 @@ Negative amounts are invalid; `move` is never used to reverse the direction of a
 
 ### `deallocate`
 
-Removes money from an envelope and returns it outside the budgeting model.
+Takes money out of the budgeting model, decreasing the unallocated pool.
 
 Syntax:
 
 ```text
-DATE deallocate ENVELOPE AMOUNT [KEYWORD_ARGUMENT...]
+DATE deallocate AMOUNT [KEYWORD_ARGUMENT...]
+```
+
+Required positional arguments:
+
+1. `AMOUNT` — a non-negative monetary amount.
+
+Optional keyword arguments:
+
+- `note=TEXT` — a human-readable annotation.
+
+Example:
+
+```text
+2026-09-30 deallocate 250.00 note="Returned to savings outside the budget"
+```
+
+`deallocate` is the mirror of `allocate`: it decreases the unallocated pool by `AMOUNT`, and that money is no longer within the budget's scope. It is not spending; the money was never assigned a purpose, or was returned to the pool first with `unassign`.
+
+The pool must hold at least `AMOUNT` on the date of the deallocation. A deallocation that would take the pool below zero is a semantic error.
+
+An amount of zero is valid and has no effect.
+
+Negative amounts are invalid; `deallocate` never adds money to the budget. Use `allocate` for that.
+
+### `unassign`
+
+Returns assigned money from an envelope to the unallocated pool.
+
+Syntax:
+
+```text
+DATE unassign ENVELOPE AMOUNT [KEYWORD_ARGUMENT...]
 ```
 
 Required positional arguments:
@@ -288,20 +396,22 @@ Optional keyword arguments:
 Example:
 
 ```text
-2026-09-30 deallocate vacation 250 note="Moved leftover to external savings"
+2026-09-30 unassign vacation 250.00 note="Not going away this year after all"
 ```
 
-`deallocate` decreases the envelope's available balance by the specified amount. It does not change the envelope's budget target.
+`unassign` decreases the envelope's available balance by `AMOUNT` and increases the unallocated pool by the same amount. The money stays within the budgeting model; it is simply no longer assigned to that envelope, and can be assigned again or left in the pool.
 
-A `deallocate` event represents money leaving the budgeting model without being recorded as spending. For example, unused money may be transferred to external savings that are not represented by an envelope.
+It is neither spending nor a withdrawal. Nothing leaves the budget; use `deallocate` for that.
 
-The source envelope does not need to have sufficient available money. A `deallocate` event may therefore result in a negative envelope balance.
+The envelope must hold at least `AMOUNT` on the date of the unassignment, counting that date's assignments and incoming moves (see [Same-Date Records](#same-date-records)). Unassigning more than the envelope holds is a semantic error; an overspent envelope is covered by assigning money to it.
 
-An envelope must already be defined and active when referenced. A `deallocate` event never creates an envelope.
+The envelope must already be defined and active when referenced. An `unassign` event never creates an envelope.
+
+`unassign` is the natural way to empty an envelope before closing it.
 
 An amount of zero is valid and has no effect.
 
-Negative amounts are invalid; `deallocate` is never used to add money to an envelope.
+Negative amounts are invalid; `unassign` never assigns money to an envelope. Use `assign` for that.
 
 ### `envelope`
 
@@ -342,7 +452,7 @@ Example:
 2026-06-01 envelope food formerly=groceries budget=500.00
 ```
 
-An envelope definition establishes that the named envelope exists and describes its properties. It does not allocate money to the envelope or otherwise change its available balance.
+An envelope definition establishes that the named envelope exists and describes its properties. It does not assign money to the envelope and does not change the unallocated pool.
 
 An envelope may be defined without a budget:
 
@@ -415,13 +525,13 @@ Example:
 2026-09-30 close envelope vacation
 ```
 
-A `close` dated `D` is effective at the end of day `D`. An envelope is active from the start of its definition date through the whole of its closing date, so every record dated `D` still applies to the existing lifetime, including the close itself. The envelope's available balance must be zero at the end of `D`.
+A `close` dated `D` is effective at the end of day `D`. An envelope is active from the start of its definition date through the whole of its closing date, so every record dated `D` still applies to the existing lifetime, including the close itself. The envelope's available balance must be zero at the end of `D`; `unassign` is the natural way to empty it, because the money stays in the budget and can be assigned elsewhere.
 
 A new lifetime with the same name may begin no earlier than `D+1`. A close and a redefinition of the same envelope on the same date are invalid. This is date granularity, not timestamps: physical line order never determines lifecycle or event ordering.
 
 Closing an envelope does not delete the envelope or its history. The closed lifetime remains available for historical interpretation and reporting, but it is no longer active.
 
-A closed envelope cannot be referenced by `allocate`, `spend`, `move`, or `deallocate` after its closing date.
+A closed envelope cannot be referenced by `assign`, `spend`, `move`, or `unassign` after its closing date.
 
 A later `envelope` definition using the same name begins a new lifetime rather than reopening the previous one.
 
@@ -431,7 +541,7 @@ For example:
 
 ```text
 2026-01-01 envelope vacation budget=1000
-2026-09-30 deallocate vacation 250
+2026-09-30 unassign vacation 250.00
 2026-09-30 close envelope vacation
 2027-01-01 envelope vacation budget=1500
 ```
@@ -440,18 +550,19 @@ The first `vacation` lifetime and the second `vacation` lifetime are separate. C
 
 ### `balance`
 
-Asserts the available balance of an envelope at the end of a date.
+Asserts a derived balance at the end of a date: an envelope's available balance, or the unallocated pool.
 
 Syntax:
 
 ```text
 DATE balance ENVELOPE AMOUNT [KEYWORD_ARGUMENT...]
+DATE balance unassigned AMOUNT [KEYWORD_ARGUMENT...]
 ```
 
 Required positional arguments:
 
-1. `ENVELOPE` — the name of an envelope.
-2. `AMOUNT` — the expected available balance.
+1. `ENVELOPE` — the name of an envelope, or the reserved word `unassigned` for the unallocated pool.
+2. `AMOUNT` — the expected balance.
 
 Optional keyword arguments:
 
@@ -461,15 +572,18 @@ Example:
 
 ```text
 2026-09-30 balance entertainment -50.00
+2026-09-30 balance unassigned 550.00
 ```
 
-The assertion succeeds when the envelope's derived available balance at the end of `DATE` equals `AMOUNT`.
+The assertion succeeds when the derived balance at the end of `DATE` equals `AMOUNT`.
 
-A `balance` assertion does not change the envelope's available balance.
+A `balance` assertion changes nothing.
 
-The envelope must exist by the date being asserted. A balance assertion never creates an envelope.
+The envelope, or the pool, must exist by the date being asserted. A balance assertion never creates an envelope.
 
-The asserted amount may be negative because envelope balances may be negative.
+The asserted amount may be negative, because envelope balances may be negative. The unallocated pool cannot be negative, so a negative pool assertion always fails.
+
+`unassigned` is a reserved word and is never an envelope name.
 
 A failed assertion is reported separately from file validation errors.
 
@@ -522,9 +636,9 @@ The value is a single token under the ordinary tokenizer. It must be quoted when
 Example:
 
 ```text
-2026-01-01 meta accounts.mastercard.cycle "19..20"
-2026-01-01 meta accounts.mastercard.due 28
-2026-06-01 meta accounts.mastercard.due 25
+2026-01-01 meta envelopes.groceries.icon "cart"
+2026-01-01 meta envelopes.groceries.color "#5f8a6a"
+2026-06-01 meta envelopes.groceries.color "#4e7fa3"
 2026-01-01 meta ui.rule "a=b"
 ```
 
@@ -534,8 +648,8 @@ An unquoted value that the tokenizer would interpret as a keyword argument, such
 
 Keys support hierarchical namespacing using periods. For example:
 
-- `accounts.mastercard.cycle` — properties scoped to a specific account
-- `envelopes.groceries.category` — properties scoped to a specific envelope
+- `envelopes.groceries.icon` — a display hint scoped to a specific envelope
+- `envelopes.groceries.group` — a grouping hint for a user interface
 - `ui.theme` — global configuration
 
 The exact semantics of any particular key or namespace are defined by the applicable extension. An implementation may understand the extension, preserve it without interpreting it, or report that the extension is unsupported.
@@ -545,11 +659,11 @@ The exact semantics of any particular key or namespace are defined by the applic
 For example:
 
 ```text
-2026-01-01 meta accounts.mastercard.due 28
-2026-06-01 meta accounts.mastercard.due 25
+2026-01-01 meta envelopes.groceries.color "#5f8a6a"
+2026-06-01 meta envelopes.groceries.color "#4e7fa3"
 ```
 
-means the due date is 28 before June 1 and 25 beginning June 1.
+means the colour is the first value before June 1 and the second beginning June 1.
 
 A `meta` record has no effect on financial state, envelope balances, or core definitions.
 
@@ -579,7 +693,7 @@ The `version` option identifies the version of the file format used by the file.
 
 A well-formed but different version, such as `1.1` or `2.0`, is unsupported rather than invalid. An implementation that does not support the declared version must report it and treat derived figures as incomplete; it must not present them as authoritative. See [Invalid and Unsupported Records](#invalid-and-unsupported-records).
 
-The `currency` option declares the file's single currency. Every monetary amount in the file — budget targets, all money verbs, and balance assertions — is expressed in that currency. Cross-currency conversion is out of scope. An unknown or missing currency is unsupported: an implementation must never guess a precision such as two decimal places.
+The `currency` option declares the file's single currency. Every monetary amount in the file — budgets, all money verbs, and balance assertions — is expressed in that currency. Cross-currency conversion is out of scope. An unknown or missing currency is unsupported: an implementation must never guess a precision such as two decimal places.
 
 Singleton options such as `version` and `currency` may appear more than once only if the values are identical. Identical duplicates are harmless. Conflicting values are invalid and must never be resolved as "last wins". The same rule applies to duplicate file-level `!meta` keys that carry different values.
 
@@ -609,14 +723,14 @@ Syntax:
 Examples:
 
 ```text
-!meta accounts.mastercard.icon="credit-card"
-!meta accounts.mastercard.color="#ff0000"
 !meta ui.theme="dark"
+!meta ui.accent="#ff0000"
+!meta envelopes.groceries.icon="cart"
 ```
 
 File-level `!meta` stores static metadata intended for use by extensions. Unlike the dated `meta` verb, file-level `!meta` does not participate in historical interpretation and cannot be redefined over time.
 
-File-level `!meta` is appropriate for metadata that applies globally to the file or to an entity regardless of date, such as UI preferences, display colors, or other static configuration.
+File-level `!meta` is appropriate for metadata that applies globally to the file or to an entity regardless of date, such as UI preferences, display colours, or other static configuration. The core format does not interpret these keys; the examples above are conventions a user interface may adopt.
 
 The core format does not interpret the meaning of specific keys or values. Extensions define the semantics of particular keys and namespaces.
 
@@ -822,8 +936,9 @@ An envelope name must not be ambiguous with other syntax. A name:
 
 - cannot contain whitespace or `=`;
 - cannot begin or end with a quotation mark;
-- cannot be a date or a plain number; and
-- cannot be the sentinel `none`.
+- cannot be a date or a plain number;
+- cannot be the sentinel `none`; and
+- cannot be the reserved word `unassigned`, which names the unallocated pool in assertions.
 
 Canonical names remain lowercase kebab-case. A non-canonical but unambiguous name is reported as a warning, not an error.
 
@@ -851,7 +966,7 @@ Amounts are represented and compared exactly. Over-precision is rejected rather 
 
 ### Currency
 
-The file has one currency, declared by `!options currency=...`. That single currency covers budget targets, all money verbs, and balance assertions. Cross-currency conversion is out of scope.
+The file has one currency, declared by `!options currency=...`. That single currency covers budgets, all money verbs, and balance assertions. Cross-currency conversion is out of scope.
 
 A `currency=` keyword on a money verb is recognised and must equal the file currency. Any other value is a validation error and must not be silently preserved. A `currency=` keyword on an `envelope` definition is rejected outright.
 
@@ -872,7 +987,7 @@ Ordinary money-changing verbs use non-negative amounts.
 For example:
 
 ```text
-2026-09-08 allocate groceries 100
+2026-09-08 assign groceries 100
 ```
 
 is valid.
@@ -880,7 +995,7 @@ is valid.
 This is invalid:
 
 ```text
-2026-09-08 allocate groceries -100
+2026-09-08 assign groceries -100
 ```
 
 A negative value must not be interpreted as reversing the meaning of the verb.
@@ -891,11 +1006,11 @@ Likewise:
 2026-09-08 spend groceries -100
 ```
 
-is invalid rather than meaning "add $100 to groceries."
+is invalid rather than meaning "add $100 to groceries". A refund is recorded by bringing the money back into the budget and assigning it (see [Refunds](#refunds)), not by a negative `spend`.
 
 A zero amount is valid and has no effect. A writer may omit zero-value records it generates, but must preserve existing zero records during an ordinary save.
 
-If a future operation needs to represent a reversal, correction, withdrawal, or other opposite-direction operation, it should have an explicit semantic representation rather than relying on negative amounts.
+If a future operation needs to represent a reversal, correction, withdrawal, or other opposite-direction operation, it should have an explicit semantic representation rather than relying on negative amounts. `unassign` and `deallocate` are the explicit opposites of `assign` and `allocate`, and `move` covers relocation.
 
 ## Currency Scope
 
@@ -936,8 +1051,9 @@ Blank lines are permitted and have no semantic meaning.
 They may be used to make the file easier for humans to read:
 
 ```text
-2026-09-01 allocate groceries 500
-2026-09-01 allocate dining 150
+2026-09-01 allocate 2500.00
+2026-09-01 assign groceries 500.00
+2026-09-01 assign dining 150.00
 
 2026-09-03 spend groceries 42.18 account=mastercard
 2026-09-04 spend dining 20.00 account=visa
@@ -963,13 +1079,13 @@ For example:
 
 ```text
 2026-09-30 spend entertainment 50
-2026-09-30 allocate entertainment 100
+2026-09-30 assign entertainment 100
 ```
 
-has the same resulting balance as:
+has the same resulting balances as:
 
 ```text
-2026-09-30 allocate entertainment 100
+2026-09-30 assign entertainment 100
 2026-09-30 spend entertainment 50
 ```
 
@@ -1019,7 +1135,7 @@ A **record** is any meaningful entry in the file: definitions, operations, asser
 Core records fall into these categories:
 
 - Definitions: `envelope`, `meta`.
-- Events: `allocate`, `spend`, `move`, `deallocate`, `close`.
+- Events: `allocate`, `assign`, `spend`, `move`, `unassign`, `deallocate`, `close`.
 - Assertions: `balance`.
 - Prose: `note`.
 - Configuration: `!options`, `!meta`.
@@ -1031,10 +1147,12 @@ Events describe something that happened and may change budgeting state.
 Examples include:
 
 ```text
-2026-09-01 allocate groceries 500
+2026-09-01 allocate 2500.00
+2026-09-01 assign groceries 500.00
 2026-09-03 spend groceries 42.18 account=mastercard
-2026-09-08 move groceries dining 50
-2026-09-30 deallocate groceries 25
+2026-09-08 move groceries dining 50.00
+2026-09-30 unassign dining 25.00
+2026-09-30 deallocate 25.00
 2026-09-30 close envelope vacation
 ```
 
@@ -1107,30 +1225,64 @@ Reports describing current active envelopes should omit closed lifetimes unless 
 
 Physical file position does not change historical interpretation.
 
+## The Unallocated Pool
+
+A budget holds two kinds of balance:
+
+- the **unallocated pool** — money brought into the budget and not yet given a purpose;
+- **envelope balances** — money assigned to a purpose.
+
+Money enters the budget through `allocate` and leaves it through `deallocate`. In between, it is either in the pool or in an envelope, and `assign` and `unassign` move it between the two.
+
+The pool is not a financial account and not an envelope. It is a budget-level balance recording how much money the user has deliberately brought within the budget's scope and has not assigned. The program cannot verify that the money exists outside the budget; the user decides what to include.
+
+Rules:
+
+- **The pool must not become negative.** `assign` and `deallocate` are rejected when the pool does not hold the amount. A tool must not accept the record, warn past it, or let it depend on money allocated later in the file.
+- **The pool is not required to be zero.** Leaving money unassigned is valid and expected. The format does not require zero-based budgeting, and tools must not force, sweep, or pressure the pool to zero.
+- **The pool has no budget and no lifetime.** It cannot be assigned to, closed, or renamed, and `move` never involves it.
+- **The pool is addressable in assertions** as `unassigned`, a reserved word that is never an envelope name.
+
+Like every other balance, the pool is derived from the dated record stream: `allocate` and `unassign` add to it; `assign` and `deallocate` subtract from it.
+
+### The budget identity
+
+Because money is conserved within the budget, every file satisfies:
+
+```text
+pool + sum of envelope balances = sum of allocate amounts
+                                 - sum of deallocate amounts
+                                 - sum of spend amounts
+```
+
+for any date, and for the file as a whole. Spending consumes budgeted money; assigning, unassigning, and moving only relocate it. This identity is the arithmetic check for a file and for an implementation of the format: if it fails, some event was evaluated wrongly.
+
 ## Envelope Model
 
 An envelope represents money assigned to a particular purpose.
 
-An envelope's budget target and available balance are separate concepts.
+An envelope's budget and available balance are separate concepts. A budget is a plan for spending or for building a fund; the available balance is money that has actually been assigned.
 
 For example:
 
 ```text
 2026-09-01 envelope groceries budget=500
-2026-09-01 allocate groceries 400
+2026-09-01 allocate 2500.00
+2026-09-01 assign groceries 400
 2026-09-03 spend groceries 250 account=mastercard
 ```
 
 can result in:
 
 ```text
-Budget target: $500
-Available:     $150
+Unallocated pool: $2100
+Budget:           $500
+Available:        $150
 ```
 
-The budget target does not itself add money to the envelope.
+The budget does not itself add money to the envelope, and neither does defining the envelope.
 
-Likewise, an `allocate` event adds money but does not change the budget target.
+Likewise, an `assign` event moves money from the pool to the envelope but does not change the budget.
 
 Money remains available in an envelope across months until an explicit event changes it. The core format does not require rollover or monthly reset semantics.
 
@@ -1156,11 +1308,13 @@ if the envelope previously had $50 available.
 
 Programs or user interfaces may flag negative balances as overspending, but the underlying event remains valid.
 
-This allows the file to accurately represent what happened rather than preventing or hiding overspending.
+This allows the file to accurately represent what happened rather than preventing or hiding overspending. It applies to spending only: the unallocated pool cannot go negative, and moves and unassignments are not allowed to create or deepen an envelope's deficit.
 
 ## Moving Money
 
-Moving money between envelopes changes their available balances but does not change their budget targets.
+## Moving Money
+
+Moving money between envelopes changes their available balances but does not change their budgets.
 
 For example:
 
@@ -1175,22 +1329,20 @@ groceries: -50 available
 dining:    +50 available
 ```
 
-A move may result in a negative source balance.
+The source must hold the amount; a move never overdraws it, and it cannot be used to carry a deficit to another envelope. The destination receives the same amount that is removed from the source.
 
-The destination receives the same amount that is removed from the source.
-
-Money is moved only between envelopes by the core `move` event. Moving money to or from the external world is represented by `allocate` or `deallocate`.
+Money moves between envelopes with `move`. Money moves between the pool and an envelope with `assign` and `unassign`. Money enters or leaves the budget with `allocate` and `deallocate`.
 
 ## Funding and Settlement
 
-The core budgeting model represents the assignment of money to specific purposes within the budget.txt boundary. It does not require events representing every physical transfer of money between real-world accounts.
+The core model represents money brought within the budget's scope and then assigned to specific purposes. It does not require events representing every physical transfer of money between real-world accounts.
 
-The budget.txt format tracks how money is allocated to envelopes and spent from those envelopes. Real-world movements between bank accounts, credit card payments, and other external financial operations exist outside the budget.txt boundary.
+Funding is `allocate` followed by `assign`: the first says how much money the user is bringing into the budget, the second says what it is for. Real-world movements between bank accounts, credit-card payments, and other external financial operations exist outside the budget's boundary.
 
 Reports may derive funding requirements from:
 
-- envelope spending; and
-- payment account references recorded on spend events.
+- what a period's plans imply against current envelope balances; and
+- payment account references recorded on spend events, which are free-form tags rather than modelled accounts.
 
 Explicit `fund` or `pay` events are therefore not required by the core format.
 
@@ -1198,17 +1350,16 @@ The core model does not track physical bank or credit-card balances or require r
 
 ## Refunds
 
-A dedicated `refund` event is not part of the core verb set.
+A dedicated `refund` event is not part of the core verb set, and a refund is never a negative `spend`. Negative amounts are invalid on money verbs, and a reversal must not be inferred from the sign of an amount.
 
-A refund that adds money back to an envelope may be represented using `allocate`, because the budgeting effect is that money becomes available again.
-
-For example:
+A refund is money re-entering the budget, so it is recorded as such: `allocate` brings it into the pool, and `assign` gives it back to the envelope.
 
 ```text
-2026-09-08 allocate groceries 25.00 note="Partial refund from Target"
+2026-09-08 allocate 25.00 note="Partial refund from Target"
+2026-09-08 assign groceries 25.00
 ```
 
-The allocation means only that $25 was added to the envelope. The note describes why but does not alter the semantics.
+The two records mean that $25 entered the budget and was assigned to groceries. The note describes why but does not alter the semantics. Recording it this way keeps `spend` meaning exactly one thing, so a period's spending total remains a clean sum.
 
 A future version or extension may provide richer refund semantics, including an explicit relationship to the original purchase.
 
@@ -1233,19 +1384,18 @@ A future extension may provide explicit transaction association if experience sh
 
 ## Income and Money Sources
 
-The core model does not require tracking where allocated money originated.
+The core model does not require tracking where money brought into the budget originated, and `allocate` is deliberately not an income record.
 
 For example:
 
 ```text
-2026-09-01 allocate groceries 500
+2026-09-01 allocate 2500.00
+2026-09-01 assign groceries 500.00
 ```
 
-means that $500 became available to the groceries envelope.
+means that $2500 was brought into the budget and $500 of it was given to the groceries envelope. The file does not need to know whether the money came from a paycheck, existing savings, a transfer, a gift, or another source.
 
-It does not require the file to know whether the money came from a paycheck, existing savings, a transfer, a gift, or another source.
-
-The core model therefore does not require an income or money-source verb.
+The core model therefore does not require an income or money-source verb, and it does not model expected or future income: money must be allocated before it can be assigned.
 
 A future extension may add explicit source tracking if it becomes useful.
 
@@ -1292,6 +1442,8 @@ Examples include:
 - referencing a closed envelope for a later state-changing event;
 - providing conflicting definitions for the same property on the same date;
 - closing an envelope whose available balance is not zero;
+- assigning or deallocating more than the unallocated pool holds on that date;
+- moving or unassigning more than the source envelope holds on that date;
 - specifying a negative amount where the applicable verb prohibits it;
 - using an invalid currency or precision; or
 - using an undeclared additional keyword while `strict-keys=true`.
@@ -1315,9 +1467,9 @@ Some states are valid even though a tool may wish to report or highlight them.
 Examples include:
 
 - a negative envelope balance;
-- a move that makes the source envelope negative;
 - an overspent envelope;
-- an unused budget target;
+- a non-zero unallocated pool, which is expected rather than a problem;
+- an unused budget;
 - a failed `balance` assertion; or
 - an extension keyword whose semantics are not understood by the current tool.
 
@@ -1353,7 +1505,8 @@ It is responsible for:
 
 - applying state-changing events;
 - resolving historical definitions;
-- calculating envelope balances;
+- calculating the unallocated pool and envelope balances;
+- enforcing the sufficiency rules for assignment, deallocation, moving and unassigning;
 - handling envelope lifetimes;
 - determining applicable currency and precision;
 - evaluating assertions;
@@ -1366,12 +1519,11 @@ Presents derived information to the user.
 
 It may provide:
 
-- current balances;
+- the unallocated pool and current envelope balances together;
 - historical balances;
-- budget progress;
+- budget progress against what is assigned;
 - overspending warnings;
-- credit-card statement totals;
-- funding requirements;
+- what a period's plans would require in assignments;
 - sorting and formatting;
 - validation;
 - assertion checking; and
@@ -1437,7 +1589,7 @@ The following rules summarize the current design.
 2. There is no required header or special file wrapper.
 3. Dated records use `DATE VERB POSITIONAL... KEY=VALUE...`.
 4. File-level declarations use the `!` prefix.
-5. Money verbs are subject-first: the envelope or envelopes precede the amount.
+5. Money verbs that name an envelope are subject-first: the envelope or envelopes precede the amount. `allocate` and `deallocate` take only an amount, because no envelope is involved.
 6. Positional arguments always precede keyword arguments.
 7. Each core verb explicitly defines its required and optional arguments.
 8. Unknown verbs are unsupported, not invalid; they are reported, preserved verbatim, and never evaluated.
@@ -1447,66 +1599,70 @@ The following rules summarize the current design.
 12. `strict-keys=true` provides opt-in strict keyword validation.
 13. Extensions must not redefine core semantics.
 14. Names use canonical kebab-case and support Unicode; names are compared as exact code-point sequences with no silent normalization.
-15. Unquoted values are whitespace-delimited; writers quote only when required.
-16. Money is represented as exact decimal quantities, never binary floating point.
-17. Ordinary amounts use `[0-9]+(\.[0-9]+)?`; `balance` alone accepts a leading `-`.
-18. Over-precision is rejected rather than rounded.
-19. One currency per file, declared by `!options currency=...`; cross-currency conversion is out of scope.
-20. Currency precision is normative, and an unknown currency is unsupported.
-21. Ordinary money-changing verbs use non-negative amounts.
-22. Zero amounts are valid and have no effect.
-23. Negative envelope balances are valid.
-24. Insufficient envelope funds do not invalidate spending, moving, or deallocation.
-25. Blank lines are insignificant.
-26. Physical file ordering does not establish chronology.
-27. Same-day record order does not establish an implicit before/after relationship.
+15. `unassigned` is a reserved word naming the unallocated pool, and is never an envelope name.
+16. Unquoted values are whitespace-delimited; writers quote only when required.
+17. Money is represented as exact decimal quantities, never binary floating point.
+18. Ordinary amounts use `[0-9]+(\.[0-9]+)?`; `balance` alone accepts a leading `-`.
+19. Over-precision is rejected rather than rounded.
+20. One currency per file, declared by `!options currency=...`; cross-currency conversion is out of scope.
+21. Currency precision is normative, and an unknown currency is unsupported.
+22. Ordinary money-changing verbs use non-negative amounts; a reversal is never expressed by the sign of an amount.
+23. Zero amounts are valid and have no effect.
+24. Blank lines are insignificant.
+25. Physical file ordering does not establish chronology.
+26. Records on the same date are applied as a set; their line order never changes the result.
+27. Within a date, a balance's inflows are applied before that date's outflows are checked.
 28. Files are freely editable rather than append-only.
-29. Definitions are dated and historically applicable.
-30. Later definitions inherit unspecified properties within the same lifetime.
-31. A version token is strictly `MAJOR.MINOR`; an absent version means `1.0`, and a different well-formed version is unsupported.
-32. Conflicting duplicate singleton options or `!meta` keys are invalid; identical duplicates are harmless.
-33. The unquoted sentinel `none` clears a clearable optional property and is not a general null value.
-34. Envelope lifecycle boundaries are inclusive dates, and physical line order never determines lifecycle or event ordering.
-35. Closing an envelope ends its current lifetime.
-36. Reusing a closed envelope name no earlier than the day after the close creates a new lifetime.
-37. Budget targets and available balances are distinct concepts.
-38. `allocate` adds available money to an envelope.
-39. `spend` removes available money as spending.
-40. `move` transfers available money between envelopes.
-41. `deallocate` removes available money from the budgeting model and is the mirror of `allocate`.
-42. `balance` asserts derived available balance without changing state.
-43. `note` records free-form prose without changing state.
-44. `meta` stores extension metadata with historical context.
-45. `!meta` stores static file-level metadata for extensions.
-46. Accounts are optional to the core envelope model.
-47. Credit-card funding and settlement are derived/account-aware concerns rather than required core events.
-48. Recurring allocations, rollover, and monthly resets are not core semantics.
-49. Derived information should generally be calculated rather than duplicated in the source file.
-50. Tools preserve information they do not understand when rewriting files, and do not re-emit records they did not edit.
-51. The plain-text file remains useful without specialized software.
-52. Higher-level tools may automate workflows by generating ordinary core records.
-53. A budget carries no period; tools name the window they compare against instead of assuming a budget is periodic.
-54. `accumulates=true` marks a budget as a fund, compared against the available balance rather than against a window's spending.
-55. `period` is reserved for the period extension; tools that do not implement it preserve it, report it as not applied, and let it change no figure.
-56. `formerly=NAME` renames an envelope's active lifetime in place: one identity, with the balance, properties and history carried over, and no close required.
-57. A name is valid through its rename date and invalid after it; a name that has been used before cannot be reused by a rename.
+29. Money enters the budget through `allocate`, which increases the unallocated pool, and leaves it through `deallocate`.
+30. `assign` moves money from the pool to an envelope; `unassign` moves it back to the pool.
+31. The unallocated pool must not become negative; assignment and deallocation are rejected when the pool does not hold the amount.
+32. The pool is not required to be zero, and tools must not force, sweep, or pressure it to zero.
+33. The pool is a budget-level balance: not a financial account, and not an envelope.
+34. `pool + sum of envelope balances = allocate - deallocate - spend` holds for every date and for the file as a whole.
+35. Envelope balances may become negative through spending, and that is a valid state.
+36. Moving or unassigning more than the source envelope holds is invalid; a deficit is never carried from one envelope to another.
+37. `move` transfers assigned money between envelopes and never involves the pool.
+38. Definitions are dated and historically applicable.
+39. Later definitions inherit unspecified properties within the same lifetime.
+40. A budget carries no period; tools name the window they compare against instead of assuming a budget is periodic.
+41. `accumulates=true` marks a budget as a fund, compared against the available balance rather than against a window's spending.
+42. `period` is reserved for the period extension; tools that do not implement it preserve it, report it as not applied, and let it change no figure.
+43. `formerly=NAME` renames an envelope's active lifetime in place: one identity, with the balance, properties and history carried over, and no close required.
+44. A name is valid through its rename date and invalid after it; a name that has been used before cannot be reused by a rename.
+45. The unquoted sentinel `none` clears a clearable optional property and is not a general null value.
+46. Envelope lifecycle boundaries are inclusive dates, and physical line order never determines lifecycle or event ordering.
+47. Closing an envelope ends its current lifetime and requires a zero balance; `unassign` is the natural way to empty an envelope first.
+48. Reusing a closed envelope name no earlier than the day after the close creates a new lifetime.
+49. Budgets and available balances are distinct concepts: a budget is a plan, not money.
+50. `spend` removes available money from an envelope as spending.
+51. `balance` asserts a derived balance — an envelope's or the pool's — without changing state.
+52. `note` records free-form prose without changing state.
+53. `meta` stores extension metadata with historical context.
+54. `!meta` stores static file-level metadata for extensions.
+55. `account=` on a spend is a free-form reporting tag; the core model does not model accounts, card cycles, or settlement.
+56. Recurring allocations, rollover, and monthly resets are not core semantics.
+57. Derived information should generally be calculated rather than duplicated in the source file.
+58. Tools preserve information they do not understand when rewriting files, and do not re-emit records they did not edit.
+59. The plain-text file remains useful without specialized software.
+60. Higher-level tools may automate workflows by generating ordinary core records.
+61. A version token is strictly `MAJOR.MINOR`; an absent version means `1.0`, and a different well-formed version is unsupported.
+62. Conflicting duplicate singleton options or `!meta` keys are invalid; identical duplicates are harmless.
 
 ## Not Yet Specified
 
 The following features are deliberately deferred. They must not be added speculatively.
 
 - comment syntax;
-- income/money-source tracking and "ready to assign";
+- income and money-source tracking (allocation is deliberately source-agnostic);
+- assigning against expected or future income;
+- a dedicated refund or reimbursement verb, and explicit linkage to the original purchase;
 - transaction or record identifiers (`id=`);
 - transaction association for splits;
-- envelope renaming;
-- budget periods, recurring allocations, and rollover;
-- account definitions;
-- reconciliation and locked periods;
-- refund semantics;
+- temporal budget periods (`period=...`), recurring allocations, and rollover;
+- modelled accounts, card cycles, statement settlement, and reconciliation;
+- locked or closed reporting periods;
 - currency conversion;
 - the complete lexical grammar for names and unquoted values;
-- the supported currency identifier set and exact precision/rounding rules;
 - the complete escape-sequence grammar;
 - the formal extension/version mechanism beyond keyword vocabulary;
 - report formats and required reports; and
@@ -1521,26 +1677,28 @@ For example:
 ```text
 !options version=1.0
 !options currency=USD
-!meta accounts.mastercard.icon="credit-card"
+!meta ui.theme="dark"
 
 2026-01-01 envelope groceries budget=500.00
 2026-01-01 envelope dining budget=150.00
 2026-01-01 envelope vacation budget=200.00
-2026-01-01 meta accounts.mastercard.cycle "19..20"
-2026-01-01 meta accounts.mastercard.due 28
+2026-01-01 meta envelopes.groceries.icon "cart"
 
-2026-09-01 allocate groceries 500.00
-2026-09-01 allocate dining 150.00
-2026-09-01 allocate vacation 200.00
+2026-09-01 allocate 2500.00
+2026-09-01 assign groceries 500.00
+2026-09-01 assign dining 150.00
+2026-09-01 assign vacation 200.00
 2026-09-01 note September plan
 
 2026-09-03 spend groceries 63.42 account=mastercard merchant="Whole Foods Market"
 2026-09-05 spend dining 27.18 account=mastercard merchant="Restaurant"
 2026-09-08 move groceries dining 50.00
 2026-09-30 balance dining 172.82
+2026-09-30 balance unassigned 1650.00
 ```
+
+Anyone reading that can see what money was brought into the budget, what each envelope was given, what was spent, and what is still unassigned.
 
 The syntax should remain understandable even if the software used to create and interpret the file no longer exists.
 
 The format prioritizes clarity, editability, predictable parsing, extensibility, and long-term durability over minimizing every possible character or modeling every aspect of personal finance.
-
