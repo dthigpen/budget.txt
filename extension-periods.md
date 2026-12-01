@@ -246,7 +246,7 @@ which is more flexible than any calendar rule — and strictly more work.
 Input (verified against an implementation of §4):
 
 ```text
-!options version=1.0
+!options version=0.1
 !options currency=USD
 
 2026-01-01 envelope groceries budget=650.00

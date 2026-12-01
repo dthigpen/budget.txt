@@ -23,7 +23,7 @@ The emphasis is not on bank-account bookkeeping. It is on planning and understan
 A budget file is just UTF-8 text. Each line is a dated record or a file-level declaration:
 
 ```text
-!options version=1.0
+!options version=0.1
 !options currency=USD
 
 2026-09-01 envelope groceries budget=500
@@ -96,7 +96,7 @@ This project is a format specification for budgeting workflows, not a general ac
 ## Example
 
 ```text
-!options version=1.0
+!options version=0.1
 !options currency=USD
 
 2026-01-01 envelope groceries budget=500

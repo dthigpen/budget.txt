@@ -1,6 +1,6 @@
 # Plain Text Budget Format Specification
 
-**Status:** Draft  
+**Status:** Draft (pre-1.0, format version `0.1`)  
 **File extension:** `.txt`  
 **Encoding:** UTF-8
 
@@ -40,7 +40,7 @@ A file may contain dated records and file-level declarations.
 For example:
 
 ```text
-!options version=1.0
+!options version=0.1
 !options currency=USD
 !meta ui.theme="dark"
 
@@ -680,7 +680,7 @@ Syntax:
 Examples:
 
 ```text
-!options version=1.0
+!options version=0.1
 !options currency=USD
 !options strict-keys=true
 ```
@@ -689,7 +689,11 @@ Options configure how the file is interpreted. They do not record financial even
 
 Options apply to the entire file regardless of their physical position.
 
-The `version` option identifies the version of the file format used by the file. A version token is strictly `MAJOR.MINOR`, for example `1.0`. Tokens such as `1`, `1.00`, and `v1.0` are invalid. An absent version means version `1.0`. Newly generated files should declare the version explicitly.
+The `version` option identifies the version of the file format used by the file. A version token is strictly `MAJOR.MINOR`, for example `0.1`. Tokens such as `0`, `v0.1`, and `0.1.0` are invalid. An absent version means version `0.1`, the current version. Newly generated files should declare the version explicitly.
+
+The format is **pre-1.0**: `0.x` versions are drafts that may still change shape, and `1.0` is reserved for the first version intended to be stable. Until then an incompatible change takes the next minor version (`0.2`, `0.3`, …), and a tool must report a version it does not implement rather than guessing at it.
+
+Earlier drafts of this specification used the number `1.0` with a different verb grammar (amount-first money verbs, and `allocate ENVELOPE AMOUNT`). A file written against one of those drafts declares a version this specification does not describe, so it is reported as unsupported — and in practice it also fails loudly record by record, which is why no such file can be silently misread.
 
 A well-formed but different version, such as `1.1` or `2.0`, is unsupported rather than invalid. An implementation that does not support the declared version must report it and treat derived figures as incomplete; it must not present them as authoritative. See [Invalid and Unsupported Records](#invalid-and-unsupported-records).
 
@@ -1645,7 +1649,7 @@ The following rules summarize the current design.
 58. Tools preserve information they do not understand when rewriting files, and do not re-emit records they did not edit.
 59. The plain-text file remains useful without specialized software.
 60. Higher-level tools may automate workflows by generating ordinary core records.
-61. A version token is strictly `MAJOR.MINOR`; an absent version means `1.0`, and a different well-formed version is unsupported.
+61. A version token is strictly `MAJOR.MINOR`; an absent version means `0.1`, the current version, and a different well-formed version is unsupported.
 62. Conflicting duplicate singleton options or `!meta` keys are invalid; identical duplicates are harmless.
 
 ## Not Yet Specified
@@ -1675,7 +1679,7 @@ The ultimate test of the format is that a person who has never seen the implemen
 For example:
 
 ```text
-!options version=1.0
+!options version=0.1
 !options currency=USD
 !meta ui.theme="dark"
 
